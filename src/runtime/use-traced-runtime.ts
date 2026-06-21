@@ -89,7 +89,7 @@ export function useTracedTextInput() {
         pendingRenderRef.current = { partial, patchEndAt, text: nextText };
       }
     },
-    [store, text],
+    [store],
   );
 
   const dispatch = useCallback<TracedDispatch>(
@@ -109,19 +109,25 @@ export function useTracedTextInput() {
   );
 
   useEffect(() => {
+    let alive = true;
+
     void (async () => {
       try {
         await applyUpdate(
           () => clientRef.current!.init(traceInitInput()),
           { keydownAt: performance.now(), char: "" },
         );
-        setReady(true);
+        if (alive) setReady(true);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        if (alive) setError(err instanceof Error ? err.message : String(err));
       }
     })();
 
-    return () => clientRef.current?.dispose();
+    return () => {
+      alive = false;
+      clientRef.current?.dispose();
+      clientRef.current = createTraceWorkerClient();
+    };
   }, [applyUpdate]);
 
   useLayoutEffect(() => {

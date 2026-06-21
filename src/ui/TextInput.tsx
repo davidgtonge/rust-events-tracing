@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "preact/hooks";
 import type { TracedDispatch } from "../runtime/use-traced-runtime";
 
 type Props = {
@@ -14,6 +15,15 @@ function charLabel(key: string): string {
 }
 
 export function TextInput({ text, dispatch, disabled }: Props) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const keepFocusRef = useRef(false);
+
+  useLayoutEffect(() => {
+    if (keepFocusRef.current) {
+      inputRef.current?.focus();
+    }
+  }, [text]);
+
   function onKeyDown(event: KeyboardEvent) {
     if (disabled) return;
 
@@ -46,12 +56,19 @@ export function TextInput({ text, dispatch, disabled }: Props) {
         Text (state in Rust/Wasm)
       </label>
       <input
+        ref={inputRef}
         id="trace-input"
         className="text-input"
         type="text"
         value={text}
         readOnly
         onKeyDown={onKeyDown}
+        onFocus={() => {
+          keepFocusRef.current = true;
+        }}
+        onBlur={() => {
+          keepFocusRef.current = false;
+        }}
         placeholder="Type here…"
         autoComplete="off"
         spellcheck={false}
