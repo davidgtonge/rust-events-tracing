@@ -1,54 +1,33 @@
-import { formatMs, median, type KeystrokeTimings } from "../worker/timings";
+import type { TimingRow } from "../protocol/types";
 
 type Props = {
-  log: KeystrokeTimings[];
+  rows: TimingRow[];
 };
 
-type Column = {
-  key: keyof KeystrokeTimings | "workerOverhead";
-  label: string;
-  get: (row: KeystrokeTimings) => number;
-};
-
-const COLUMNS: Column[] = [
-  { key: "mainEncodeMs", label: "encode", get: (r) => r.mainEncodeMs },
-  {
-    key: "workerOverhead",
-    label: "worker",
-    get: (r) => Math.max(0, r.workerTotalMs - r.wasmMs),
-  },
-  { key: "wasmMs", label: "wasm", get: (r) => r.wasmMs },
-  { key: "decodeMs", label: "decode", get: (r) => r.decodeMs },
-  { key: "patchMs", label: "patch", get: (r) => r.patchMs },
-  { key: "renderMs", label: "render", get: (r) => r.renderMs },
-  { key: "keydownToPaintMs", label: "total", get: (r) => r.keydownToPaintMs },
-];
-
-function medianRow(log: KeystrokeTimings[]): KeystrokeTimings | null {
-  if (log.length === 0) return null;
-  return {
-    char: "median",
-    keydownAt: 0,
-    mainEncodeMs: median(log.map((r) => r.mainEncodeMs)),
-    roundTripMs: median(log.map((r) => r.roundTripMs)),
-    decodeMs: median(log.map((r) => r.decodeMs)),
-    patchMs: median(log.map((r) => r.patchMs)),
-    renderMs: median(log.map((r) => r.renderMs)),
-    keydownToPaintMs: median(log.map((r) => r.keydownToPaintMs)),
-    wasmMs: median(log.map((r) => r.wasmMs)),
-    workerTotalMs: median(log.map((r) => r.workerTotalMs)),
-    patchCount: Math.round(median(log.map((r) => r.patchCount))),
-  };
+function formatMsValue(ms: number): string {
+  return Math.max(0, ms).toFixed(1);
 }
 
-export function TracePanel({ log }: Props) {
-  const medians = medianRow(log);
-  const latest = log[0] ?? null;
+const COLUMNS: { label: string; get: (row: TimingRow) => number; note?: string }[] = [
+  { label: "main", get: (r) => r.mainMs, note: "keydown → postMessage" },
+  { label: "encode", get: (r) => r.encodeMs, note: "within main" },
+  { label: "→wrk", get: (r) => r.toWorkerMs, note: "½ xfer (postMessage out)" },
+  { label: "wasm", get: (r) => r.wasmMs, note: "in worker" },
+  { label: "shell", get: (r) => r.shellMs, note: "in worker, excl. wasm" },
+  { label: "←wrk", get: (r) => r.fromWorkerMs, note: "½ xfer (postMessage back)" },
+  { label: "decode", get: (r) => r.decodeMs },
+  { label: "patch", get: (r) => r.patchMs },
+  { label: "render", get: (r) => r.renderMs },
+  { label: "total", get: (r) => r.totalMs },
+];
+
+export function TracePanel({ rows }: Props) {
+  const latest = rows.find((row) => !row.isMedian) ?? null;
 
   return (
     <div className="trace-panel">
-      <p className="trace-panel-label">Per-keystroke timings</p>
-      {log.length === 0 ? (
+      <p className="trace-panel-label">Per-keystroke timings (ms)</p>
+      {rows.length === 0 ? (
         <p className="trace-empty">Type in the box to measure boundary crossings.</p>
       ) : (
         <div className="trace-table-wrap">
@@ -57,29 +36,29 @@ export function TracePanel({ log }: Props) {
               <tr>
                 <th>key</th>
                 {COLUMNS.map((col) => (
-                  <th key={col.label}>{col.label}</th>
+                  <th key={col.label} title={col.note}>
+                    {col.label}
+                  </th>
                 ))}
                 <th>patches</th>
               </tr>
             </thead>
             <tbody>
-              {medians && (
-                <tr className="trace-row-median">
-                  <td className="trace-key">{medians.char}</td>
+              {rows.map((row, index) => (
+                <tr
+                  key={`${row.key}-${index}`}
+                  className={
+                    row.isMedian
+                      ? "trace-row-median"
+                      : index === 1
+                        ? "trace-row-latest"
+                        : undefined
+                  }
+                >
+                  <td className="trace-key">{row.key}</td>
                   {COLUMNS.map((col) => (
                     <td key={col.label} className="mono">
-                      {formatMs(col.get(medians))}
-                    </td>
-                  ))}
-                  <td className="mono">{medians.patchCount}</td>
-                </tr>
-              )}
-              {log.map((row, index) => (
-                <tr key={`${row.keydownAt}-${index}`} className={index === 0 ? "trace-row-latest" : undefined}>
-                  <td className="trace-key">{row.char}</td>
-                  {COLUMNS.map((col) => (
-                    <td key={col.label} className="mono">
-                      {formatMs(col.get(row))}
+                      {formatMsValue(col.get(row))}
                     </td>
                   ))}
                   <td className="mono">{row.patchCount}</td>
@@ -90,11 +69,12 @@ export function TracePanel({ log }: Props) {
         </div>
       )}
       {latest && (
-        <p className="trace-footnote mono">
-          Latest: main → worker encode {formatMs(latest.mainEncodeMs)} · round-trip{" "}
-          {formatMs(latest.roundTripMs)} (wasm {formatMs(latest.wasmMs)}, worker shell{" "}
-          {formatMs(Math.max(0, latest.workerTotalMs - latest.wasmMs))}) · keydown → paint{" "}
-          {formatMs(latest.keydownToPaintMs)}
+        <p className="trace-footnote mono">Total: {formatMsValue(latest.totalMs)} ms</p>
+      )}
+      {rows.length > 0 && (
+        <p className="trace-footnote">
+          →wrk / ←wrk each show half of xfer (round-trip − in-worker). All columns computed in
+          Rust (median + last 10 keystrokes).
         </p>
       )}
     </div>

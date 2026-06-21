@@ -2,6 +2,7 @@ mod engine;
 mod event;
 mod protocol;
 mod state;
+mod timing;
 mod update;
 mod view_model;
 

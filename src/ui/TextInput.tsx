@@ -1,4 +1,3 @@
-import { useLayoutEffect, useRef } from "preact/hooks";
 import type { TracedDispatch } from "../runtime/use-traced-runtime";
 
 type Props = {
@@ -7,47 +6,24 @@ type Props = {
   disabled?: boolean;
 };
 
-function charLabel(key: string): string {
-  if (key === "Backspace") return "⌫";
-  if (key === " ") return "space";
-  if (key.length === 1) return key;
-  return key;
+function changeLabel(prev: string, next: string): string {
+  if (next.length < prev.length) return "⌫";
+  if (next.length > prev.length) {
+    const added = next.slice(prev.length);
+    return added.length === 1 ? added : `+${added.length}`;
+  }
+  return "edit";
 }
 
 export function TextInput({ text, dispatch, disabled }: Props) {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const keepFocusRef = useRef(false);
-
-  useLayoutEffect(() => {
-    if (keepFocusRef.current) {
-      inputRef.current?.focus();
-    }
-  }, [text]);
-
-  function onKeyDown(event: KeyboardEvent) {
+  function onInput(event: Event) {
     if (disabled) return;
 
-    const keydownAt = performance.now();
-
-    if (event.key === "Backspace") {
-      event.preventDefault();
-      dispatch({ type: "uiBackspace" }, { keydownAt, char: "⌫" });
-      return;
-    }
-
-    if (event.key === "Escape") {
-      event.preventDefault();
-      dispatch({ type: "uiClear" }, { keydownAt, char: "clear" });
-      return;
-    }
-
-    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      event.preventDefault();
-      dispatch(
-        { type: "uiInputChanged", value: event.key },
-        { keydownAt, char: charLabel(event.key) },
-      );
-    }
+    const next = (event.currentTarget as HTMLInputElement).value;
+    dispatch(
+      { type: "uiTextChanged", text: next },
+      { keydownAt: performance.now(), char: changeLabel(text, next) },
+    );
   }
 
   return (
@@ -56,27 +32,19 @@ export function TextInput({ text, dispatch, disabled }: Props) {
         Text (state in Rust/Wasm)
       </label>
       <input
-        ref={inputRef}
         id="trace-input"
         className="text-input"
         type="text"
         value={text}
-        readOnly
-        onKeyDown={onKeyDown}
-        onFocus={() => {
-          keepFocusRef.current = true;
-        }}
-        onBlur={() => {
-          keepFocusRef.current = false;
-        }}
+        onInput={onInput}
         placeholder="Type here…"
         autoComplete="off"
         spellcheck={false}
         disabled={disabled}
       />
       <p className="text-input-hint">
-        Backspace and Escape (clear) also go through the engine. Value is read-only on the
-        main thread — only patches from Wasm update it.
+        Each change is sent to the Rust engine; the view model patch comes back and updates
+        this field.
       </p>
     </div>
   );

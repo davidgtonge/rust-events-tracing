@@ -4,11 +4,15 @@ export type PatchSegment = number | string;
 
 export type ViewModelPatch = { "op": "replace", path: Array<PatchSegment>, value: unknown, } | { "op": "remove", path: Array<PatchSegment>, } | { "op": "insert", path: Array<PatchSegment>, value: unknown, };
 
-export type AppEvent = { "type": "uiInputChanged", value: string, } | { "type": "uiBackspace" } | { "type": "uiClear" };
+export type UiTimingSample = { keydownAtMs: number, encodeStartedAtMs: number, sentAtMs: number, mainReceivedAtMs: number, decodeStartedAtMs: number, decodeEndedAtMs: number, patchStartedAtMs: number, patchEndedAtMs: number, renderEndedAtMs: number, workerStartedAtMs: number, wasmStartedAtMs: number, wasmEndedAtMs: number, workerEndedAtMs: number, charLabel: string, patchCount: number, };
+
+export type AppEvent = { "type": "uiTextChanged", text: string, } | { "type": "uiTimingSample", keydown_at_ms: number, encode_started_at_ms: number, sent_at_ms: number, main_received_at_ms: number, decode_started_at_ms: number, decode_ended_at_ms: number, patch_started_at_ms: number, patch_ended_at_ms: number, render_ended_at_ms: number, worker_started_at_ms: number, wasm_started_at_ms: number, wasm_ended_at_ms: number, worker_ended_at_ms: number, char_label: string, patch_count: number, };
 
 export type NeverEffect = never;
 
-export type ViewModel = { text: string, };
+export type TimingRow = { key: string, mainMs: number, encodeMs: number, toWorkerMs: number, fromWorkerMs: number, wasmMs: number, shellMs: number, decodeMs: number, patchMs: number, renderMs: number, totalMs: number, patchCount: number, isMedian: boolean, };
+
+export type ViewModel = { text: string, timingRows: Array<TimingRow>, };
 
 export type WorkerInput = { "kind": "init" } | { "kind": "event", event: AppEvent, };
 

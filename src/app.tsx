@@ -3,7 +3,7 @@ import { TextInput } from "./ui/TextInput";
 import { TracePanel } from "./ui/TracePanel";
 
 export function App() {
-  const { text, dispatch, ready, error, log } = useTracedTextInput();
+  const { text, timingRows, dispatch, ready, error } = useTracedTextInput();
 
   return (
     <main className="app">
@@ -21,7 +21,7 @@ export function App() {
       ) : (
         <>
           <TextInput text={text} dispatch={dispatch} disabled={!ready} />
-          <TracePanel log={log} />
+          <TracePanel rows={timingRows} />
         </>
       )}
     </main>

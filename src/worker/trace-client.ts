@@ -8,17 +8,40 @@ import type {
   WorkerInput,
   WorkerOutput,
 } from "../protocol/types";
-import type { FrameTimings, KeystrokeTimings, WorkerTimings } from "./timings";
 
 const metaDecoder = new Decoder({ copyBuffers: false, useRecords: false });
 
-type OutboundMessage = {
+type WorkerStamps = {
+  workerStartedAt: number;
+  wasmStartedAt: number;
+  wasmEndedAt: number;
+  workerEndedAt: number;
+};
+
+type EngineOutbound = {
   bytes: ArrayBuffer;
-  timings: WorkerTimings;
+  timings: WorkerStamps;
+};
+
+/** Raw performance.now() stamps — all derived columns live in Rust. */
+export type RawTimings = {
+  keydownAt: number;
+  encodeStartedAt: number;
+  sentAt: number;
+  mainReceivedAt: number;
+  decodeStartedAt: number;
+  decodeEndedAt: number;
+  patchStartedAt: number;
+  patchEndedAt: number;
+  renderEndedAt: number;
+  workerStartedAt: number;
+  wasmStartedAt: number;
+  wasmEndedAt: number;
+  workerEndedAt: number;
 };
 
 export type TraceUpdate = EngineUpdate<ViewModel, ViewModelPatch, NeverEffect> & {
-  timings: FrameTimings;
+  timings: RawTimings;
   traceMeta: {
     keydownAt: number;
     char: string;
@@ -28,10 +51,10 @@ export type TraceUpdate = EngineUpdate<ViewModel, ViewModelPatch, NeverEffect> &
 
 type Job = {
   input: WorkerInput;
-  sentAt: number;
-  encodeStart: number;
   keydownAt: number;
   char: string;
+  encodeStartedAt: number;
+  sentAt: number;
   resolve: (u: TraceUpdate) => void;
   reject: (e: Error) => void;
 };
@@ -50,22 +73,33 @@ function decodeWorkerOutput(bytes: ArrayBuffer): WorkerOutput {
   return metaDecoder.decode(new Uint8Array(bytes)) as WorkerOutput;
 }
 
-function parseUpdate(msg: OutboundMessage, job: Job): TraceUpdate {
-  const decodeStart = performance.now();
+function parseUpdate(
+  msg: EngineOutbound,
+  job: Job,
+  mainReceivedAt: number,
+): TraceUpdate {
+  const decodeStartedAt = performance.now();
   const output = decodeWorkerOutput(msg.bytes);
-  const decodeMs = performance.now() - decodeStart;
-  const roundTripMs = performance.now() - job.sentAt;
-  const mainEncodeMs = job.sentAt - job.encodeStart;
+  const decodeEndedAt = performance.now();
 
   if (output.kind === "error") {
     throw new Error(output.message);
   }
 
-  const timings: FrameTimings = {
-    ...msg.timings,
-    mainEncodeMs,
-    decodeMs,
-    roundTripMs,
+  const timings: RawTimings = {
+    keydownAt: job.keydownAt,
+    encodeStartedAt: job.encodeStartedAt,
+    sentAt: job.sentAt,
+    mainReceivedAt,
+    decodeStartedAt,
+    decodeEndedAt,
+    patchStartedAt: 0,
+    patchEndedAt: 0,
+    renderEndedAt: 0,
+    workerStartedAt: msg.timings.workerStartedAt,
+    wasmStartedAt: msg.timings.wasmStartedAt,
+    wasmEndedAt: msg.timings.wasmEndedAt,
+    workerEndedAt: msg.timings.workerEndedAt,
   };
 
   if (output.kind === "initialized") {
@@ -101,7 +135,8 @@ export function createTraceWorkerClient(): TraceWorkerClient {
   const jobs: Job[] = [];
   let busy = false;
 
-  worker.onmessage = (event: MessageEvent<OutboundMessage>) => {
+  worker.onmessage = (event: MessageEvent<EngineOutbound>) => {
+    const mainReceivedAt = performance.now();
     const job = jobs.shift();
     if (!job) {
       busy = false;
@@ -109,7 +144,7 @@ export function createTraceWorkerClient(): TraceWorkerClient {
     }
 
     try {
-      job.resolve(parseUpdate(event.data, job));
+      job.resolve(parseUpdate(event.data, job, mainReceivedAt));
     } catch (err) {
       job.reject(err instanceof Error ? err : new Error(String(err)));
     }
@@ -128,7 +163,11 @@ export function createTraceWorkerClient(): TraceWorkerClient {
     if (busy || jobs.length === 0) return;
     const job = jobs[0]!;
     busy = true;
+
+    job.encodeStartedAt = performance.now();
     const bytes = encodeWorkerInput(job.input);
+    job.sentAt = performance.now();
+
     const buffer = bytes.buffer.slice(
       bytes.byteOffset,
       bytes.byteOffset + bytes.byteLength,
@@ -141,13 +180,12 @@ export function createTraceWorkerClient(): TraceWorkerClient {
     meta: { keydownAt: number; char: string },
   ): Promise<TraceUpdate> {
     return new Promise((resolve, reject) => {
-      const encodeStart = performance.now();
       jobs.push({
         input,
-        sentAt: performance.now(),
-        encodeStart,
         keydownAt: meta.keydownAt,
         char: meta.char,
+        encodeStartedAt: 0,
+        sentAt: 0,
         resolve,
         reject,
       });
@@ -170,15 +208,23 @@ export function traceEventInput(event: AppEvent): WorkerInput {
   return { kind: "event", event };
 }
 
-export function toKeystrokeTimings(
-  update: TraceUpdate,
-  patchMs: number,
-): Omit<KeystrokeTimings, "renderMs" | "keydownToPaintMs"> {
+export function buildTimingSampleEvent(raw: RawTimings, charLabel: string, patchCount: number): AppEvent {
   return {
-    ...update.timings,
-    keydownAt: update.traceMeta.keydownAt,
-    patchMs,
-    patchCount: update.traceMeta.patchCount,
-    char: update.traceMeta.char,
+    type: "uiTimingSample",
+    keydown_at_ms: raw.keydownAt,
+    encode_started_at_ms: raw.encodeStartedAt,
+    sent_at_ms: raw.sentAt,
+    main_received_at_ms: raw.mainReceivedAt,
+    decode_started_at_ms: raw.decodeStartedAt,
+    decode_ended_at_ms: raw.decodeEndedAt,
+    patch_started_at_ms: raw.patchStartedAt,
+    patch_ended_at_ms: raw.patchEndedAt,
+    render_ended_at_ms: raw.renderEndedAt,
+    worker_started_at_ms: raw.workerStartedAt,
+    wasm_started_at_ms: raw.wasmStartedAt,
+    wasm_ended_at_ms: raw.wasmEndedAt,
+    worker_ended_at_ms: raw.workerEndedAt,
+    char_label: charLabel,
+    patch_count: patchCount,
   };
 }

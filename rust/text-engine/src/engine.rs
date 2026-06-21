@@ -57,8 +57,8 @@ mod tests {
         let mut engine = Engine::new();
         let _ = engine.dispatch(&WorkerInput::Init);
         let out = engine.dispatch(&WorkerInput::Event {
-            event: AppEvent::UiInputChanged {
-                value: "x".to_string(),
+            event: AppEvent::UiTextChanged {
+                text: "x".to_string(),
             },
         });
         match out {

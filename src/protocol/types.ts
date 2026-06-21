@@ -6,6 +6,7 @@ export type {
   AppEvent,
   NeverEffect,
   PatchSegment,
+  TimingRow,
   ViewModel,
   ViewModelPatch,
   WorkerInput,

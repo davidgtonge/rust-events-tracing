@@ -7,16 +7,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preac
 import { noopEffects } from "../effects";
 import type { AppEvent, ViewModel } from "../protocol/types";
 import {
+  buildTimingSampleEvent,
   createTraceWorkerClient,
-  toKeystrokeTimings,
   traceEventInput,
   traceInitInput,
+  type RawTimings,
   type TraceUpdate,
   type TraceWorkerClient,
 } from "../worker/trace-client";
-import type { KeystrokeTimings } from "../worker/timings";
-
-const MAX_LOG = 20;
 
 export type TracedDispatchMeta = {
   keydownAt: number;
@@ -25,11 +23,14 @@ export type TracedDispatchMeta = {
 
 export type TracedDispatch = (event: AppEvent, meta: TracedDispatchMeta) => void;
 
-type PendingRender = {
-  partial: Omit<KeystrokeTimings, "renderMs" | "keydownToPaintMs">;
-  patchEndAt: number;
+type PendingTiming = {
+  timings: RawTimings;
+  char: string;
+  patchCount: number;
   text: string;
 };
+
+const emptyViewModel = (): ViewModel => ({ text: "", timingRows: [] });
 
 export function useTracedTextInput() {
   const clientRef = useRef<TraceWorkerClient | null>(null);
@@ -39,39 +40,21 @@ export function useTracedTextInput() {
 
   const storeRef = useRef<ViewModelStore<ViewModel> | null>(null);
   if (!storeRef.current) {
-    storeRef.current = createViewModelStore({ text: "" });
+    storeRef.current = createViewModelStore(emptyViewModel());
   }
   const store = storeRef.current;
 
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [log, setLog] = useState<KeystrokeTimings[]>([]);
-  const pendingRenderRef = useRef<PendingRender | null>(null);
+  const pendingTimingRef = useRef<PendingTiming | null>(null);
 
   const text = useSelector(store, (vm) => vm.text);
-
-  const completePendingRender = useCallback((nextText: string) => {
-    const pending = pendingRenderRef.current;
-    if (!pending || pending.text !== nextText) return;
-
-    const now = performance.now();
-    const complete: KeystrokeTimings = {
-      ...pending.partial,
-      renderMs: now - pending.patchEndAt,
-      keydownToPaintMs: now - pending.partial.keydownAt,
-    };
-
-    setLog((prev) => [complete, ...prev].slice(0, MAX_LOG));
-    pendingRenderRef.current = null;
-  }, []);
+  const timingRows = useSelector(store, (vm) => vm.timingRows);
 
   const applyUpdate = useCallback(
-    async (
-      dispatchFn: () => Promise<TraceUpdate>,
-      meta: TracedDispatchMeta,
-    ) => {
+    async (dispatchFn: () => Promise<TraceUpdate>, meta?: TracedDispatchMeta) => {
       const update = await dispatchFn();
-      const patchStart = performance.now();
+      const patchStartedAt = performance.now();
 
       if (update.viewModel) {
         store.replace(update.viewModel);
@@ -79,17 +62,40 @@ export function useTracedTextInput() {
         store.applyPatchBatch(update.patches);
       }
 
-      const patchEndAt = performance.now();
-      const patchMs = patchEndAt - patchStart;
+      const patchEndedAt = performance.now();
       noopEffects.runAll(update.effects, () => {});
 
-      if (meta.char) {
-        const partial = toKeystrokeTimings(update, patchMs);
-        const nextText = store.getSnapshot().text;
-        pendingRenderRef.current = { partial, patchEndAt, text: nextText };
+      if (meta?.char) {
+        pendingTimingRef.current = {
+          timings: {
+            ...update.timings,
+            patchStartedAt,
+            patchEndedAt,
+          },
+          char: meta.char,
+          patchCount: update.traceMeta.patchCount,
+          text: store.getSnapshot().text,
+        };
       }
     },
     [store],
+  );
+
+  const submitTimingSample = useCallback(
+    async (pending: PendingTiming, renderEndedAt: number) => {
+      const event = buildTimingSampleEvent(
+        { ...pending.timings, renderEndedAt },
+        pending.char,
+        pending.patchCount,
+      );
+      await applyUpdate(() =>
+        clientRef.current!.dispatch(traceEventInput(event), {
+          keydownAt: performance.now(),
+          char: "",
+        }),
+      );
+    },
+    [applyUpdate],
   );
 
   const dispatch = useCallback<TracedDispatch>(
@@ -113,10 +119,7 @@ export function useTracedTextInput() {
 
     void (async () => {
       try {
-        await applyUpdate(
-          () => clientRef.current!.init(traceInitInput()),
-          { keydownAt: performance.now(), char: "" },
-        );
+        await applyUpdate(() => clientRef.current!.init(traceInitInput()));
         if (alive) setReady(true);
       } catch (err) {
         if (alive) setError(err instanceof Error ? err.message : String(err));
@@ -131,8 +134,20 @@ export function useTracedTextInput() {
   }, [applyUpdate]);
 
   useLayoutEffect(() => {
-    completePendingRender(text);
-  }, [text, completePendingRender]);
+    const pending = pendingTimingRef.current;
+    if (!pending || pending.text !== text) return;
 
-  return { text, dispatch, ready, error, log };
+    const renderEndedAt = performance.now();
+    pendingTimingRef.current = null;
+
+    void (async () => {
+      try {
+        await submitTimingSample(pending, renderEndedAt);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  }, [text, submitTimingSample]);
+
+  return { text, timingRows, dispatch, ready, error };
 }
